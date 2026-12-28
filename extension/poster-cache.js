@@ -89,7 +89,7 @@
  function rememberFailure(id,url,reason){
   failed.set(id+'\n'+url,{time:Date.now(),reason});if(failed.size>256)failed.delete(failed.keys().next().value);
  }
- async function capture(id,raw,{allowedOrigins=[]}={}){
+ async function capture(id,raw,{allowedOrigins=[],retry=false}={}){
   if(!idOK(id))return {ok:false,reason:'id'};
   const url=safeURL(raw);if(!url)return {ok:false,reason:'url'};
   const origin=new URL(url).origin;
@@ -100,7 +100,7 @@
   if(inFlight.size>=3)return {ok:false,reason:'busy'};
   const task=(async()=>{
    const previous=await entry(id);if(previous?.url===url&&previous.blob instanceof Blob&&previous.blob.type==='image/jpeg'&&previous.blob.size<=MAX_THUMB)return {ok:true,unchanged:true};
-   const failureKey=id+'\n'+url,f=failed.get(failureKey);if(f&&Date.now()-f.time<30*60*1000)return {ok:false,reason:'cooldown',previousReason:f.reason};
+   const failureKey=id+'\n'+url,f=failed.get(failureKey);if(!retry&&f&&Date.now()-f.time<30*60*1000)return {ok:false,reason:'cooldown',previousReason:f.reason};
    try{if(!await chrome.permissions.contains({origins:[origin+'/*']}))return {ok:false,reason:'permission'}}catch{return {ok:false,reason:'permission'}}
    if(!await globalThis.WatchPrivacy?.posterEnabled?.())return {ok:false,reason:'consent'};const abort=new AbortController(),timer=setTimeout(()=>abort.abort(),8000);controllers.add(abort);let stage='fetch';
    try{

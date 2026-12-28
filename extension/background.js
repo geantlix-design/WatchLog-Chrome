@@ -1,5 +1,6 @@
 if(typeof importScripts==='function'){if(!globalThis.WatchI18n)importScripts('i18n.js');if(!globalThis.WatchPrivacy)importScripts('privacy.js');if(!globalThis.WatchPosters)importScripts('poster-cache.js')}
 const GH='https://gamehub-lounge-24on.seasonalbottle64.chatgpt.site';
+const coverState=new Map(),coverRetryAt=new Map();function setCoverState(id,state){if(!id)return state;coverState.set(id,state);if(coverState.size>256)coverState.delete(coverState.keys().next().value);return state}
 const selected=new Map(),metadata=new Map(),probes=new Map(),repairing=new Map(),repairTimes=new Map(),discovery=new Map(),posterPending=new Map(),warningNotices=new Map();let queue=Promise.resolve();
 const kinds=['Фильм','Сериал','Аниме'];
 function info(s){try{const u=new URL(s);return u.protocol==='https:'?u:null}catch{return null}}
@@ -109,13 +110,17 @@ async function reconcilePlayers(tabId,top,meta){
  if(next.some(o=>!existing.includes(o))){await chrome.storage.local.set({[key]:{...settings,origins:next}});repairTab(tabId,top.href,true).catch(()=>{})}
  setBadge(tabId,warning(tabId).code)
 }
-async function savePoster(item,settings,top,meta){
- if(!globalThis.WatchPosters?.capture||!chrome.permissions?.contains||!await globalThis.WatchPrivacy?.posterEnabled?.())return;
+async function savePoster(item,settings,top,meta,retry=false){
+ const id=item.sourceId;if(!globalThis.WatchPosters?.capture||!chrome.permissions?.contains||!await globalThis.WatchPrivacy?.posterEnabled?.())return setCoverState(id,'consent');
  const allowedOrigins=[...new Set([top.origin,...(settings.origins||[]),...(settings.posterOrigins||[])])],candidates=[...new Set([item.poster,...(meta?.posterCandidates||[])].map(posterURL).filter(Boolean))].slice(0,8);
+ if(await globalThis.WatchPosters?.get?.(id))return setCoverState(id,'ready');
+ if(!candidates.length)return setCoverState(id,'no_candidate');
+ let permitted=false,reason='waiting';
  for(const poster of candidates){const p=info(poster);if(!p||!allowedOrigins.includes(p.origin))continue;
-  const key=item.sourceId+'|'+poster,now=Date.now();if(posterPending.has(key)&&now-posterPending.get(key)<300000)continue;
-  try{if(!await chrome.permissions.contains({origins:[p.origin+'/*']}))continue;posterPending.set(key,now);if(posterPending.size>512)posterPending.delete(posterPending.keys().next().value);const result=await WatchPosters.capture(item.sourceId,poster,{allowedOrigins});if(result?.ok)return}catch{}
+  const key=id+'|'+poster,now=Date.now();
+  try{if(!await chrome.permissions.contains({origins:[p.origin+'/*']}))continue;permitted=true;if(!retry&&posterPending.has(key)&&now-posterPending.get(key)<300000)continue;posterPending.set(key,now);if(posterPending.size>512)posterPending.delete(posterPending.keys().next().value);const result=await WatchPosters.capture(id,poster,{allowedOrigins,retry});if(result?.ok)return setCoverState(id,'ready');reason=result?.previousReason||result?.reason||'fetch'}catch{reason='fetch'}
  }
+ return setCoverState(id,permitted?(reason==='waiting'&&coverState.get(id)||reason):'permission');
 }
 // Reconcile registrations after an extension/browser restart without acquiring new
 // access. Re-enable only explicitly chosen, still-granted site/player origins.
@@ -248,13 +253,14 @@ chrome.runtime.onMessage.addListener((message,sender,reply)=>{
  }
 
  // Popup-only operations cannot be invoked by a web content script.
- if(['gh:repair','gh:diagnose'].includes(message?.type)){
+ if(['gh:repair','gh:diagnose','gh:poster-retry'].includes(message?.type)){
   if(sender.tab||!chrome.runtime.getURL||!sender.url?.startsWith(chrome.runtime.getURL('')))return false;
   const task=(async()=>{
    const tab=await chrome.tabs.get(message.tabId),top=info(tab.url);if(!top||top.origin===GH)return {ok:false};
    if(message.type==='gh:repair')await repairTab(tab.id,tab.url,true);
+   if(message.type==='gh:poster-retry'){if(sender.url!==chrome.runtime.getURL('popup.html')||tab.incognito)return {ok:false};const settings=(await chrome.storage.local.get('gh-'+top.hostname))['gh-'+top.hostname],meta=await currentMeta(tab.id,top,Date.now());if(!settings||!meta||!await chrome.permissions.contains({origins:[top.origin+'/*']}))return {ok:false};const now=Date.now();if(now-(coverRetryAt.get(meta.showId)||0)<2000)return {ok:false};coverRetryAt.set(meta.showId,now);if(coverRetryAt.size>256)coverRetryAt.delete(coverRetryAt.keys().next().value);const record=(await chrome.storage.local.get('watch:show:'+meta.showId))['watch:show:'+meta.showId];if(!record)return {ok:false};const result=await savePoster({...record,poster:meta.poster||record.poster},settings,top,meta,true);return {ok:true,posterState:result}}
    const id='gh-'+top.hostname,enabled=!!(await chrome.storage.local.get(id))[id];
-   const state=warning(tab.id);if(enabled)setBadge(tab.id,state.code);else setBadge(tab.id,'waiting');return {ok:true,enabled,warning:state.code,missing:state.missing,frames:[...(probes.get(tab.id)?.values()||[])].filter(x=>Date.now()-x.time<20000)};
+   const state=warning(tab.id);if(enabled)setBadge(tab.id,state.code);else setBadge(tab.id,'waiting');return {ok:true,enabled,posterState:coverState.get(metadata.get(tab.id)?.showId),warning:state.code,missing:state.missing,frames:[...(probes.get(tab.id)?.values()||[])].filter(x=>Date.now()-x.time<20000)};
   })();task.then(reply,()=>reply({ok:false}));return true;
  }
  if(!['gh:record','gh:metadata','gh:probe'].includes(message?.type))return false;
@@ -268,7 +274,38 @@ chrome.tabs.onUpdated?.addListener((id,change,tab)=>{
  if(!tab.incognito&&(change.url||change.status==='complete')&&tab.url)repairTab(id,tab.url);
 });
 chrome.tabs.onActivated?.addListener(async({tabId})=>{try{const tab=await chrome.tabs.get(tabId);if(!tab.incognito&&tab.url)repairTab(tabId,tab.url)}catch{}});
-chrome.storage.onChanged?.addListener((changes,area)=>{if(area==='local'&&changes.wlPosterConsent){if(changes.wlPosterConsent.newValue===true)posterPending.clear();else globalThis.WatchPosters?.cancelAll?.()}});
+// Explicit cover opt-in can occur after an episode was recorded. Recover
+// already-authorized open pages and bounded, recently saved cover references.
+let coverBackfill=null;
+async function backfillCovers(){
+ if(coverBackfill)return coverBackfill;
+ coverBackfill=(async()=>{
+  if(!await globalThis.WatchPrivacy?.posterEnabled?.())return;
+  let tabs=[];try{tabs=await chrome.tabs.query({})}catch{}
+  const all=await chrome.storage.local.get(null),seen=new Set();
+  for(const tab of tabs.slice(0,30)){
+   if(!await globalThis.WatchPrivacy.posterEnabled())return;
+   const top=info(tab.url),key=top&&'gh-'+top.hostname,settings=key&&(await chrome.storage.local.get(key))[key];
+   if(tab.incognito||!top||!settings||!await chrome.permissions.contains({origins:[top.origin+'/*']}))continue;
+   let meta;try{meta=await currentMeta(tab.id,top,Date.now())}catch{}
+   const known=meta&&all['watch:show:'+meta.showId];
+   if(!known)continue;seen.add(meta.showId);
+   await savePoster({...known,poster:meta.poster||known.poster},settings,top,meta,true);
+  }
+  // Use only saved, sanitized image references and sites that remain enabled;
+  // never request a new host permission or revisit a page in the background.
+  const records=Object.entries(all).filter(([key,v])=>key.startsWith('watch:show:')&&v?.sourceId&&v?.poster).map(([,v])=>v).sort((a,b)=>(b.time||0)-(a.time||0)).slice(0,24);
+  for(const item of records){
+   if(!await globalThis.WatchPrivacy.posterEnabled())return;if(seen.has(item.sourceId))continue;seen.add(item.sourceId);
+   const top=info(watchURL(item.watchUrl||item.url)),key=top&&'gh-'+top.hostname,settings=key&&(await chrome.storage.local.get(key))[key];
+   if(!top||!settings||!await chrome.permissions.contains({origins:[top.origin+'/*']}))continue;
+   await savePoster(item,settings,top,null,true);
+  }
+ })().catch(()=>{}).finally(()=>{coverBackfill=null});
+ return coverBackfill;
+}
+
+chrome.storage.onChanged?.addListener((changes,area)=>{if(area==='local'&&changes.wlPosterConsent){if(changes.wlPosterConsent.newValue===true){posterPending.clear();backfillCovers().catch(()=>{})}else globalThis.WatchPosters?.cancelAll?.()}});
 chrome.permissions.onRemoved?.addListener(p=>{if(p.origins?.length||p.data_collection?.some(k=>k==='browsingActivity'||k==='websiteContent'))globalThis.WatchPosters?.cancelAll?.()});
 chrome.runtime.onInstalled?.addListener(async details=>{await repairOpenTabs();try{if(['install','update'].includes(details?.reason)){const d=await chrome.storage.local.get('wlPosterConsent');if(!Object.prototype.hasOwnProperty.call(d,'wlPosterConsent'))await chrome.tabs.create({url:chrome.runtime.getURL('privacy.html')})}}catch{}});
 chrome.runtime.onStartup?.addListener(async()=>{await repairOpenTabs();});
