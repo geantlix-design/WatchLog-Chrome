@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "WatchLog",
-  "version": "2.1.2",
+  "version": "2.2.0",
   "permissions": [
     "activeTab",
     "storage",
@@ -22,7 +22,7 @@
   "background": {
     "service_worker": "background.js"
   },
-  "description": "Локальная медиатека фильма, сериалов и аниме. Без сервера и облака.",
+  "description": "__MSG_extensionDescription__",
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'none'; connect-src https:; img-src 'self' data: blob:"
   },
@@ -32,5 +32,6 @@
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "incognito": "not_allowed"
+  "incognito": "not_allowed",
+  "default_locale": "en"
 }

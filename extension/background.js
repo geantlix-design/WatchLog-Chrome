@@ -1,4 +1,4 @@
-if(typeof importScripts==='function'){if(!globalThis.WatchPrivacy)importScripts('privacy.js');if(!globalThis.WatchPosters)importScripts('poster-cache.js')}
+if(typeof importScripts==='function'){if(!globalThis.WatchI18n)importScripts('i18n.js');if(!globalThis.WatchPrivacy)importScripts('privacy.js');if(!globalThis.WatchPosters)importScripts('poster-cache.js')}
 const GH='https://gamehub-lounge-24on.seasonalbottle64.chatgpt.site';
 const selected=new Map(),metadata=new Map(),probes=new Map(),repairing=new Map(),repairTimes=new Map(),discovery=new Map(),posterPending=new Map(),warningNotices=new Map();let queue=Promise.resolve();
 const kinds=['Фильм','Сериал','Аниме'];
@@ -68,7 +68,8 @@ async function notifyOnPage(tabId,code){
    // One interruption per document/page, regardless of changes to diagnostic reason.
    if(prev?.key===identity.key&&(prev.shown||now-prev.time<7000))return;
    warningNotices.set(tabId,{key:identity.key,time:now,shown:false});
-   const result=await chrome.scripting.executeScript({target:{tabId,frameIds:[0]},args:[code,identity.key,identity.page],func:(reason,key,page)=>{
+   const lang=await globalThis.WatchI18n?.read?.()||'ru',labels=["WatchLog · автосохранение","Для этого плеера нужно разрешение. Открой WatchLog и нажми «Запоминать на этом сайте».","Если ролик уже играет, WatchLog не может увидеть его время. Попробуй другой плеер или внеси прогресс вручную.","Понятно","Больше не показывать на этой странице","Не удалось сохранить настройку. Можно закрыть предупреждение этой сессии."].map(s=>globalThis.WatchI18n?.t(s,lang)??s);
+   const result=await chrome.scripting.executeScript({target:{tabId,frameIds:[0]},args:[code,identity.key,identity.page,labels],func:(reason,key,page,labels)=>{
     const canonical=raw=>{try{const u=new URL(raw);if(u.protocol!=='https:'||u.username||u.password)return '';for(const [k,v] of [...u.searchParams])if(!/^(?:id|v|video|video_id|watch|film|movie|show|title|anime|series|season|episode|ep|episode_id|season_id|s|e)$/i.test(k)||!/^[-_A-Za-z0-9.]{1,160}$/.test(v))u.searchParams.delete(k);u.hash='';u.searchParams.sort();u.pathname=u.pathname.replace(/\/+$/,'')||'/';return u.href}catch{return ''}};
     if(canonical(location.href)!==page||document.visibilityState!=='visible'||document.activeElement?.tagName!=='IFRAME'||!document.body)return false;
     const previous=document.getElementById('watchlog-autosave-notice');
@@ -78,13 +79,13 @@ async function notifyOnPage(tabId,code){
     const host=document.createElement('div');host.id='watchlog-autosave-notice';host.dataset.watchlogPage=key;Object.assign(host.style,{position:'fixed',right:'18px',bottom:'18px',zIndex:'2147483647',width:'min(340px,calc(100vw - 36px))'});
     const shadow=host.attachShadow({mode:'closed'}),box=document.createElement('div'),title=document.createElement('strong'),text=document.createElement('p'),close=document.createElement('button'),mute=document.createElement('button'),actions=document.createElement('div');
     box.setAttribute('role','status');Object.assign(box.style,{background:'#201a32',color:'#f5f1ff',border:'1px solid #e9a23b',borderRadius:'12px',padding:'14px',boxShadow:'0 8px 30px #0008',font:'14px/1.45 system-ui,sans-serif'});
-    title.textContent='WatchLog · автосохранение';text.textContent=reason==='permission'?'Для этого плеера нужно разрешение. Открой WatchLog и нажми «Запоминать на этом сайте».':'Если ролик уже играет, WatchLog не может увидеть его время. Попробуй другой плеер или внеси прогресс вручную.';
+    title.textContent=labels[0];text.textContent=reason==='permission'?labels[1]:labels[2];
     Object.assign(text.style,{margin:'8px 0',color:'#ddd5fa'});Object.assign(actions.style,{display:'flex',gap:'7px',flexWrap:'wrap'});
-    close.type='button';close.textContent='Понятно';Object.assign(close.style,{background:'#9063ff',color:'white',border:0,borderRadius:'7px',padding:'7px 12px',cursor:'pointer'});
-    mute.type='button';mute.textContent='Больше не показывать на этой странице';Object.assign(mute.style,{background:'#37304b',color:'#fff',border:'1px solid #655879',borderRadius:'7px',padding:'7px 10px',cursor:'pointer',textAlign:'left'});
+    close.type='button';close.textContent=labels[3];Object.assign(close.style,{background:'#9063ff',color:'white',border:0,borderRadius:'7px',padding:'7px 12px',cursor:'pointer'});
+    mute.type='button';mute.textContent=labels[4];Object.assign(mute.style,{background:'#37304b',color:'#fff',border:'1px solid #655879',borderRadius:'7px',padding:'7px 10px',cursor:'pointer',textAlign:'left'});
     const hide=()=>{host.style.display='none';host.hidden=true};
     close.onclick=e=>{if(e.isTrusted)hide()};
-    mute.onclick=async e=>{if(!e.isTrusted)return;mute.disabled=true;try{const response=await chrome.runtime.sendMessage({type:'wl:muteNotice',key});if(response?.ok){hide();return}}catch{}text.textContent='Не удалось сохранить настройку. Можно закрыть предупреждение этой сессии.';mute.disabled=false};
+    mute.onclick=async e=>{if(!e.isTrusted)return;mute.disabled=true;try{const response=await chrome.runtime.sendMessage({type:'wl:muteNotice',key});if(response?.ok){hide();return}}catch{}text.textContent=labels[5];mute.disabled=false};
     actions.append(close,mute);box.append(title,text,actions);shadow.append(box);document.body.append(host);setTimeout(hide,11000);return true;
    }});
    if(result?.[0]?.result===true)warningNotices.set(tabId,{key:identity.key,time:now,shown:true});
@@ -93,7 +94,7 @@ async function notifyOnPage(tabId,code){
  noticeTasks.set(tabId,task);try{await task}finally{if(noticeTasks.get(tabId)===task)noticeTasks.delete(tabId)}
 }
 async function setBadge(tabId,code){
- try{const alert=code==='permission'||code==='unavailable';await chrome.action?.setBadgeText?.({tabId,text:alert?'!':''});if(alert)await chrome.action?.setBadgeBackgroundColor?.({tabId,color:'#e9a23b'});await chrome.action?.setTitle?.({tabId,title:code==='permission'?'WatchLog: нужен доступ к обнаруженному плееру. Нажми для подключения.':code==='unavailable'?'WatchLog: доступное видео не найдено. Если оно играет, выбери другой плеер.' :'WatchLog'});notifyOnPage(tabId,code).catch(()=>{});}catch{}
+ try{const lang=await globalThis.WatchI18n?.read?.()||'ru';const tr=s=>globalThis.WatchI18n?.t(s,lang)??s;const alert=code==='permission'||code==='unavailable';await chrome.action?.setBadgeText?.({tabId,text:alert?'!':''});if(alert)await chrome.action?.setBadgeBackgroundColor?.({tabId,color:'#e9a23b'});await chrome.action?.setTitle?.({tabId,title:code==='permission'?tr('WatchLog: нужен доступ к обнаруженному плееру. Нажми для подключения.'):code==='unavailable'?tr('WatchLog: доступное видео не найдено. Если оно играет, выбери другой плеер.') :'WatchLog'});notifyOnPage(tabId,code).catch(()=>{});}catch{}
 }
 async function reconcilePlayers(tabId,top,meta){
  if(!chrome.permissions?.contains||!meta)return;
